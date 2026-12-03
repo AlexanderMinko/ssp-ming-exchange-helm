@@ -14,7 +14,7 @@ externalSecrets:
 exchange:
   image:
     repository: 140023370575.dkr.ecr.eu-central-1.amazonaws.com/eks-dev/exchange
-    tag: 0.0.14 # OWNED BY CI — the app repo's bump-config job rewrites this on every release
+    tag: 0.0.15 # OWNED BY CI — the app repo's bump-config job rewrites this on every release
   containerPort: 8080
   # CPU: a request, NO limit (decided 23/11/2026, as ssp-backend's OPS-9881). A CPU limit only throttles: on 22/11 new
   # pods were throttled in 85-93% of periods during warm-up, stretching GC pauses past 1 s. Without it the pod uses idle
