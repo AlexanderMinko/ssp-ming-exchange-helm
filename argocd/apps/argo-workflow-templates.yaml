@@ -24,8 +24,12 @@ spec:
   project: default
   source:
     repoURL: https://github.com/AlexanderMinko/ssp-ming-workflows.git
-    targetRevision: main
+    targetRevision: 51566b4f423017cc0aa6c25641c03c04d82fa1d7
     path: . # the chart is the repo root
+    helm:
+      parameters:
+        - name: image.tag
+          value: 0.0.3
   destination:
     server: https://kubernetes.default.svc
     namespace: argo
