@@ -1,0 +1,37 @@
+# argo-workflows Application — Argo Workflows into `argo`, for the load-run workflow (added 29/11/2026).
+# Two sources, like the first two of signoz.yaml:
+#   1. the chart from the upstream Helm repo, pinned
+#   2. this repo as `$values`: the value file
+#
+# This app is the engine only. The WorkflowTemplates and their step scripts come from the ssp-ming-workflows
+# repo, through app argo-workflow-templates (wave 1).
+#
+# AWS access for the workflow's pods is Terraform's: role + Pod Identity association for argo/load-run in
+# ssp-ming-exchange-terraform platform/06-argo-workflows.tf.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows
+  namespace: argocd
+  # No sync-wave annotation = wave 0. argo-workflow-templates (wave 1) needs its CRDs and namespace.
+spec:
+  project: default
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-workflows
+      targetRevision: 2.0.19 # Argo Workflows v4.1.7 — check: helm search repo argo/argo-workflows --versions
+      helm:
+        valueFiles:
+          - $values/platform/argo-workflows/values.yaml
+    - repoURL: https://github.com/AlexanderMinko/ssp-ming-exchange-helm.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true # `argo` belongs to this app; Terraform doesn't create it

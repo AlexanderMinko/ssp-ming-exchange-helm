@@ -1,0 +1,37 @@
+# argo-workflow-templates Application — renders the ssp-ming-workflows chart into `argo` (added 29/11/2026):
+# every WorkflowTemplate (load-run today), each step running the Java toolbox image eks-dev/workflows-toolbox.
+# Like grafana-dashboards, the chart lives in its OWN repo: workflows are content that runs on the platform, and
+# Argo Workflows itself (the engine) stays the `argo-workflows` app in this repo.
+#
+# Pinned by CI (30/11/2026): every push to ssp-ming-workflows main runs its release.yml, which builds the toolbox
+# image eks-dev/workflows-toolbox:0.0.<run>, then commits here `spec.source.targetRevision` = that commit's SHA and
+# `spec.source.helm.parameters` = one `image.tag` = that tag. Templates and image then always come from one commit.
+# Don't edit those two fields by hand; the next release overwrites them. Before the first release they stay `main`
+# and no parameter, and the app shows a render error "image.tag is required": expected, and loud on purpose.
+#
+# BEFORE pushing this file: create the GitHub repo and push ssp-ming-workflows to it. Until the repo
+# exists, the root app creates this Application and it stays ComparisonError (repo not found).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflow-templates
+  namespace: argocd
+  annotations:
+    # After argo-workflows (wave 0): its PreSync hook installs the WorkflowTemplate CRD and it creates `argo`.
+    # The root app waits for wave 0 to be Healthy before it creates this one.
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/AlexanderMinko/ssp-ming-workflows.git
+    targetRevision: main
+    path: . # the chart is the repo root
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  syncPolicy:
+    automated:
+      prune: true # a workflow deleted from git disappears from the UI
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # `argo` belongs to the argo-workflows app

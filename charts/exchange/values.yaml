@@ -61,7 +61,7 @@ config:
   EXCHANGE_BIDDER_READ_TIMEOUT_MS: "400" # = the largest bidder window (tmax clamp 450 - 50); keep >= it, ends only hung calls
   MANAGEMENT_ENDPOINTS_EXPOSURE: "health,info,metrics,prometheus" # prometheus → /actuator/prometheus for the ServiceMonitor
   OTLP_METRICS_ENABLED: "false"
-  OTLP_ENDPOINT: "http://signoz-otel-collector.signoz.svc.cluster.local:4318" # SigNoz collector (terraform platform/07-signoz.tf); the app appends /v1/traces
+  OTLP_ENDPOINT: "http://signoz-otel-collector.signoz.svc.cluster.local:4318" # SigNoz collector (Argo CD app `signoz`); the app appends /v1/traces
   TRACING_ENABLED: "true" # spans → SigNoz collector (OTLP_ENDPOINT); every request is traced (no sampling, decided 21/11/2026; on since 22/11/2026)
   # 10% of auctions traced (decided 23/11/2026; was 1.0). The exchange's server span is the root of every trace, and the
   # sampler is parent-based, so this value decides for the bidders too: a sampled auction is traced completely

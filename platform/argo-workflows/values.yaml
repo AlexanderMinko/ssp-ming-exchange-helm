@@ -1,0 +1,31 @@
+# Argo Workflows — values for the upstream chart argo/argo-workflows 2.0.19 (Argo Workflows v4.1.7), read by
+# argocd/apps/argo-workflows.yaml. Added 29/11/2026 for the load-run workflow (template in repo ssp-ming-workflows).
+# Design: ssp-ming-workflows docs/superpowers/specs/2026-11-29-load-run-workflow-design.md.
+#
+# CRDs: the chart installs them with a Job annotated `helm.sh/hook: pre-install,pre-upgrade`. Argo CD maps that hook
+# to PreSync, so the CRDs exist before app argo-workflow-templates (wave 1) applies the WorkflowTemplates.
+
+# The controller and the server act only in their own namespace (`argo`): Roles instead of ClusterRoles, and the
+# `--namespaced` flag on both. Workflows run in `argo` too. Nothing else in the cluster needs Argo Workflows.
+singleNamespace: true
+
+workflow:
+  # The ServiceAccount the load-run workflow's pods run as. Pod Identity binds it to the IAM role
+  # eks-dev-load-run-workflow (ssp-ming-exchange-terraform platform/06-argo-workflows.tf): keep the name in step.
+  serviceAccount:
+    create: true
+    name: load-run
+  # The chart's Role for workflow pods: lets each pod's executor report its result (workflowtaskresults create/patch).
+  rbac:
+    create: true
+
+server:
+  # No login. The UI is reachable only through `kubectl port-forward` (ssp-ming-mcp/ports.json, eks section), the same
+  # reasoning as Argo CD's server.insecure in platform/05-argocd.tf. Prod would use `sso`.
+  authModes:
+    - server
+
+# Left at the chart defaults on purpose:
+# - no Ingress (server.ingress.enabled false): port-forward only
+# - no artifact repository: the load-run template uploads its own files to the reports bucket, like run.sh does
+# - no workflow archive (controller.persistence empty): finished workflows live until the template's ttlStrategy

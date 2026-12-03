@@ -17,6 +17,7 @@ by doing things *for* the human — this is a learning project; understanding is
 | **Infra repo** — the Terraform repo (`infra/` + `platform/`) | The EKS cluster, platform add-ons, and the Argo CD install itself | Two Terraform state layers; Terraform installs Argo CD, Argo CD manages workloads (not itself) |
 | **Bidders repo** — `AlexanderMinko/ssp-ming-bidders` | Dummy DSP bidders the exchange calls in-cluster | Its chart lives in THIS repo: `charts/bidders/` |
 | **Dashboards repo** — `ssp-ming-monitoring` (no remote yet) | Grafana dashboard JSON + a tiny chart (ConfigMaps for the sidecar) | Synced by `argocd/apps/grafana-dashboards.yaml` into `monitoring`; the chart lives THERE, not here |
+| **Workflows repo** — `ssp-ming-workflows` (no remote yet) | Argo WorkflowTemplates + the Java toolbox image their steps run, a chart at the root | Synced by `argocd/apps/argo-workflow-templates.yaml` into `argo`; the chart lives THERE, not here |
 | **This repo** (config) | Helm charts + per-env values + Argo CD `Application` manifests | The **only** thing Argo CD reads to decide what runs |
 
 **Deploy flow = push + pull:**
@@ -42,7 +43,32 @@ charts/
     dev/  exchange.yaml  mongodb.yaml     # per-env DELTAS only (layered over chart values.yaml)
     prod/ exchange.yaml  mongodb.yaml
 argocd/                # Argo CD Application / App-of-Apps manifests (what to sync, from where)
+platform/              # values for the platform add-ons (27/11/2026): victoria-metrics/, signoz/, k8s-infra/,
+                       #   argo-workflows/ (29/11/2026; values only: the WorkflowTemplates live in ssp-ming-workflows)
+                       #   (each values.yaml; manifests/ = extra objects: Grafana ExternalSecret, ClickHouse scrape)
 ```
+
+- **Platform add-ons = Argo CD apps** (27/11/2026, option B1; were Terraform `helm_release`s): `argocd/apps/` also holds
+  `prometheus-operator-crds` (wave -2), `victoria-metrics` (wave -1, Helm release `vm`, so resources stay `vm-grafana`,
+  `vmsingle-vm`), `signoz` and `k8s-infra` (wave 0). Multi-source: the upstream chart (pinned, same versions as kind), this
+  repo as `$values`, and `platform/<app>/manifests/`. `ServerSideApply=true` where a CRD is over 256 KiB; not on `signoz`
+  (its migrator Job carries `Force=true,Replace=true`). The same values run on kind (`ssp-ming-k8s-local/platform/`, plus a
+  kind overlay): keep them in step. An ExternalSecret in a server-side-applied app spells out ESO's `remoteRef` defaults,
+  or it stays OutOfSync.
+- **Argo Workflows** (29/11/2026, for load runs): `argocd/apps/argo-workflows.yaml`, wave 0, upstream chart
+  `argo/argo-workflows` 2.0.19 (v4.1.7), namespace `argo`, `singleNamespace: true` (Roles only, `--namespaced`),
+  server auth mode `server` (UI through port-forward only, `localhost:12746`), no artifact repository, no archive.
+  The chart creates ServiceAccount `load-run` and its Role (`workflowtaskresults` create/patch). Its CRDs come from a
+  Helm `pre-install` hook Job, which Argo CD runs as PreSync. This app is the engine only (two sources, no
+  `manifests/`). The WorkflowTemplate `load-run` (Gatling on the EC2 load generator through SSM, then the analysis into
+  the reports bucket) and its steps live in repo **`ssp-ming-workflows`**, like dashboards in
+  `ssp-ming-monitoring`: app `argocd/apps/argo-workflow-templates.yaml` (wave 1, after the CRDs; `CreateNamespace=false`)
+  renders its root chart into `argo`. The steps are Java in image `eks-dev/workflows-toolbox` (30/11/2026). **The app is
+  pinned by CI**: that repo's `release.yml` writes `spec.source.targetRevision` (the commit SHA) and the helm parameter
+  `image.tag` (`0.0.<run>`) here, so the templates and the image come from one commit. Don't edit those two by hand.
+  Before the first release (`main`, no tag) the app shows `image.tag is required`: expected. Push that repo before
+  this app, or it shows `ComparisonError`. AWS access: Pod Identity role in the infra repo's `platform/06-argo-workflows.tf`. Design:
+  `ssp-ming-workflows/docs/superpowers/specs/2026-11-29-load-run-workflow-design.md`.
 
 - **Two INDEPENDENT charts, not a subchart dependency.** app↔DB is a *runtime* coupling (the app
   retries until Mongo answers), not a *deployment* one. Two releases into the **same** namespace.
@@ -51,7 +77,7 @@ argocd/                # Argo CD Application / App-of-Apps manifests (what to sy
 - **Observability stack = Start.io's** (decided 16/11/2026, replaces LGTM): **VictoriaMetrics** for metrics (`victoria-metrics-k8s-stack`: VM operator, `vmagent`, `vmsingle`, Grafana), **SigNoz on ClickHouse** for logs and traces (SigNoz `otel-agent` DaemonSet tails `/var/log/pods`; apps send traces over OTLP to the SigNoz collector). Nodes = 4 × `t3.large` (3 until 23/11/2026).
 - **App metrics = PULL** (decided 13/11/2026; backend VictoriaMetrics since 16/11/2026): apps expose `/actuator/prometheus` (`micrometer-registry-prometheus`); `vmagent` scrapes them via a `ServiceMonitor` in each app chart (the VM operator converts it to a `VMServiceScrape`; locally: a scrape job in `ssp-ming-exchange/observability/prometheus.yml`, read by the Compose VictoriaMetrics single). OTLP metrics push stays in the code but off. Both apps export histogram buckets for `http.server.requests` (since 24/11/2026, `HTTP_SERVER_HISTOGRAM_ENABLED`, default `true`), so p99 comes from `histogram_quantile`. The buckets are Micrometer's generated ladder plus exact `slo` boundaries at 25, 50, 100, 200, 250, 300, 350 and 500 ms (`management.metrics.distribution.slo`; 250/300/350 ms are the auction deadlines), about 80 series per URI, method and status per pod. Why: `up` distinguishes dead from idle, `pod`/`namespace` labels come free, matches the KEDA query (Phase 15, PromQL against VictoriaMetrics).
 - **Traces = 10% of requests, whole traces** (decided 21/11/2026 as every request, ssp-backend's design minus its sampling; sampling 0.1 on EKS since 23/11/2026): apps push OTLP/HTTP straight to `signoz-otel-collector.signoz:4318` (`OTLP_ENDPOINT`, no default in `application.yaml`; local value in `application-local.yaml`). `TracingConfig` in each app: a `Sampler` that keeps parent decisions and starts a trace only from a SERVER span (drops `@Scheduled` roots), and an `ObservationPredicate` that skips `/actuator/**`. Exchange → bidders `traceparent` is kept on purpose (unlike ssp-backend, our DSPs are ours). `TRACING_SAMPLING_PROBABILITY` is 0.1 in both charts (23/11/2026: at 1.0 and 500 rps, about 3,500 spans/s, ClickHouse fell behind and the SigNoz collector buffered 5.3 GB until it was evicted); the app default stays 1.0 for the laptop. The sampler is parent-based and the exchange's server span is every trace's root, so the exchange's value decides for the whole trace: 10% of auctions are traced completely, bidders included. The bidders' per-bid line (`BidEngine`'s logger, switched by `BID_EVENTS_LOG_LEVEL`) is off in the chart (`BID_EVENTS_LOG_LEVEL: OFF`); the exchange's `received adRequest` and `auction` lines stay (2 lines per auction since 26/11/2026, the first carrying the whole request, both unsampled). The `k8s-infra` agent parses the JSON lines and lifts MDC `traceId`/`spanId` into the log record (`trace_parser`), so logs link to traces. `TRACING_ENABLED` is `true` in both charts (flipped 22/11/2026, once SigNoz ran on EKS). `management.tracing.export.enabled` stays `true` always: Boot builds the W3C propagator only under it, so with it `false` no `traceparent` is read or sent and each service mints its own trace id (found 21/11/2026). `TRACING_ENABLED` (default `true`) maps to `management.tracing.export.otlp.enabled` and only switches sending spans.
-- **Grafana dashboards = git** (decided 22/11/2026): repo `ssp-ming-monitoring` holds `dashboards/<folder>/<uid>.json`, the only source (neither Grafana persists anything). Local Compose Grafana bind-mounts it (file provider, UI edits allowed; `scripts/pull.sh <uid>` writes them back, or they die with the container). EKS: Argo CD app `grafana-dashboards` (helm repo `argocd/apps/`) renders the repo's chart into one ConfigMap per dashboard in `monitoring` (label `grafana_dashboard=1`, annotation `grafana_folder`), loaded read-only by the VM stack's Grafana sidecar (`folderAnnotation` + `foldersFromFilesStructure` set in `platform/06-monitoring.tf`). Datasource uid `VictoriaMetrics` in both Grafanas (the chart's uid; the local one changed from `victoriametrics`). `scripts/check.sh` lints.
+- **Grafana dashboards = git** (decided 22/11/2026): repo `ssp-ming-monitoring` holds `dashboards/<folder>/<uid>.json`, the only source (neither Grafana persists anything). Local Compose Grafana bind-mounts it (file provider, UI edits allowed; `scripts/pull.sh <uid>` writes them back, or they die with the container). EKS: Argo CD app `grafana-dashboards` (helm repo `argocd/apps/`) renders the repo's chart into one ConfigMap per dashboard in `monitoring` (label `grafana_dashboard=1`, annotation `grafana_folder`), loaded read-only by the VM stack's Grafana sidecar (`folderAnnotation` + `foldersFromFilesStructure` set in `ssp-ming-exchange-helm/platform/victoria-metrics/values.yaml`, an Argo CD app since 27/11/2026). Datasource uid `VictoriaMetrics` in both Grafanas (the chart's uid; the local one changed from `victoriametrics`). `scripts/check.sh` lints.
 - **Every location an app needs must be in its chart's `config:`** — app code has no defaults for hosts/URLs
   (see the umbrella `CLAUDE.md`), so a missing key crashes the pod at startup rather than calling `localhost`.
 - **Per-env values layering:** chart `values.yaml` = baseline; `envs/<env>/<chart>.yaml` = deltas via
@@ -72,7 +98,8 @@ Don't recreate these — the charts attach to them:
   that attach to it — apps never create their own Gateway/ALB. TLS terminates at the ALB via ACM.
 - **Storage:** `gp3` StorageClass (default, `reclaimPolicy: Delete`, `WaitForFirstConsumer`, `allowVolumeExpansion`).
 - **Secrets:** External Secrets Operator + `ClusterSecretStore` **`aws-secretsmanager`** (auth via **Pod Identity**).
-  Source secret `eks-dev/exchange/mongodb` is created **out-of-band** (never in git/Terraform state).
+  Source secrets `eks-dev/exchange/mongodb` and `eks-dev/grafana/admin` are created **out-of-band** by the infra repo's
+  `scripts/seed-*-secret.sh` (never in git/Terraform state).
   ESO maps that one source → `mongodb-secret` (raw `MONGO_INITDB_ROOT_*`) and `exchange-secret` (remapped
   to `MONGO_USER`/`MONGO_PASSWORD`).
 - **Registry:** ECR repo `eks-dev/exchange` (`140023370575.dkr.ecr.eu-central-1.amazonaws.com/eks-dev/exchange`, renamed from `eks-dev/app` 22/11/2026), **IMMUTABLE** tags.
@@ -130,8 +157,10 @@ Don't recreate these — the charts attach to them:
   force recreation from the new spec.
 - **YAML style:** block style everywhere in first-party manifests (no inline `{ }` flow maps); leave
   vendored upstream CRDs untouched.
-- **IAM is always scoped to specific ARNs, never `Resource: "*"`** (sole exception: `ecr:GetAuthorizationToken`,
-  which has no resource scope).
+- **IAM is always scoped to specific ARNs, never `Resource: "*"`**. Exceptions only for actions AWS can't scope:
+  `ecr:GetAuthorizationToken`, and in the load-run role (29/11/2026) `ec2:DescribeInstances`,
+  `ssm:DescribeInstanceInformation`, `ssm:GetCommandInvocation`, `ssm:ListCommandInvocations`, `ssm:CancelCommand`,
+  `elasticloadbalancing:DescribeLoadBalancers`, `cloudwatch:GetMetricData`. Each such statement says why in a comment.
 
 ---
 

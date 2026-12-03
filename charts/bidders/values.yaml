@@ -45,7 +45,7 @@ config:
   BIDDERS_CATALOG_REFRESH_MS: "30000"
   MANAGEMENT_ENDPOINTS_EXPOSURE: "health,info,metrics,prometheus" # prometheus → /actuator/prometheus for the ServiceMonitor
   OTLP_METRICS_ENABLED: "false"
-  OTLP_ENDPOINT: "http://signoz-otel-collector.signoz.svc.cluster.local:4318" # SigNoz collector (terraform platform/07-signoz.tf); the app appends /v1/traces
+  OTLP_ENDPOINT: "http://signoz-otel-collector.signoz.svc.cluster.local:4318" # SigNoz collector (Argo CD app `signoz`); the app appends /v1/traces
   TRACING_ENABLED: "true" # spans → SigNoz collector (OTLP_ENDPOINT); every request is traced (no sampling, decided 21/11/2026; on since 22/11/2026)
   # Same as the exchange (0.1, decided 23/11/2026). It applies only to calls WITHOUT a traceparent (a manual curl):
   # calls from the exchange follow the exchange's sampling decision (parent-based sampler).
